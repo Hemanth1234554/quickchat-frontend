@@ -34,11 +34,12 @@ function ChatUserList({ onStartChat }) {
           <ListItem
             button
             key={u._id}
-            onClick={() => onStartChat(u._id)}
+            onClick={() => onStartChat(u._id, u.name)}
             sx={{
               "&:hover": { backgroundColor: "#f5f5f5" },
               borderRadius: "10px",
               mb: 1,
+              cursor: "pointer", // 👈 add pointer
             }}
           >
             <Avatar sx={{ mr: 2 }}>{u.name[0]}</Avatar>

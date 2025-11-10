@@ -17,6 +17,7 @@ function Register() {
     try {
       const { data } = await API.post("/auth/register", form);
       localStorage.setItem("token", data.token);
+      localStorage.setItem("user", JSON.stringify(data.user));
       navigate("/chat");
     } catch (err) {
       setError(err.response?.data?.message || "Registration failed");

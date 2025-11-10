@@ -11,7 +11,7 @@ import API from "../api";
 import Sidebar from "../components/Sidebar";
 import ChatUserList from "../components/ChatUserList";
 
-const ENDPOINT = "https://quickchat-backend-488c.onrender.com";
+const ENDPOINT = "https://quickchat-backend-488c.onrender.com"; // ✅ your live backend
 let socket;
 
 function ChatPage() {
@@ -22,16 +22,25 @@ function ChatPage() {
   const [socketConnected, setSocketConnected] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [typing, setTyping] = useState(false);
+  const [chatWith, setChatWith] = useState(""); // 👈 NEW: username of the person chatting with
 
   // 1️⃣ Setup user + socket connection
   useEffect(() => {
     const token = localStorage.getItem("token");
     if (!token) return;
 
-    API.get("/auth/me")
-      .then(({ data }) => {
+    const initSocket = async () => {
+      try {
+        const { data } = await API.get("/auth/me");
         setUser(data);
-        socket = io(ENDPOINT);
+        localStorage.setItem("user", JSON.stringify(data));
+
+        // Create socket connection ONCE
+        socket = io(ENDPOINT, {
+          transports: ["websocket"],
+          reconnection: true,
+        });
+
         socket.emit("setup", data);
 
         socket.on("connected", () => {
@@ -41,18 +50,36 @@ function ChatPage() {
 
         socket.on("message received", (newMsg) => {
           console.log("📩 Message received:", newMsg);
-          if (newMsg.chat._id === chatId) {
-            setMessages((prev) => [...prev, newMsg]);
-          }
+          setMessages((prev) => {
+            // Prevent duplicates
+            if (prev.find((m) => m._id === newMsg._id)) return prev;
+            return [...prev, newMsg];
+          });
         });
 
         socket.on("typing", () => setIsTyping(true));
         socket.on("stop typing", () => setIsTyping(false));
-      })
-      .catch((err) => console.error("Error fetching user:", err));
-  }, [chatId]);
+      } catch (err) {
+        console.error("❌ Error initializing socket:", err);
+      }
+    };
 
-  // 2️⃣ Load existing chats and first chat messages
+    initSocket();
+
+    // 🧹 Cleanup: disconnect listeners on unmount
+    return () => {
+      if (socket) {
+        socket.off("connected");
+        socket.off("message received");
+        socket.off("typing");
+        socket.off("stop typing");
+        socket.disconnect();
+      }
+    };
+  }, []); // 👈 run once only, no dependencies
+
+
+  // 2️⃣ Load existing chats
   useEffect(() => {
     const fetchChats = async () => {
       try {
@@ -60,7 +87,6 @@ function ChatPage() {
         if (data.length > 0 && !chatId) {
           const firstChat = data[0];
           setChatId(firstChat._id);
-          console.log("💬 Joined chat:", firstChat._id);
           const msgs = await API.get(`/messages/${firstChat._id}`);
           setMessages(msgs.data);
           if (socketConnected) socket.emit("join chat", firstChat._id);
@@ -72,7 +98,7 @@ function ChatPage() {
     fetchChats();
   }, [socketConnected, chatId]);
 
-  // 3️⃣ Load messages when a chat is selected
+  // 3️⃣ Load messages for selected chat
   useEffect(() => {
     const loadMessages = async () => {
       if (!chatId) return;
@@ -88,19 +114,43 @@ function ChatPage() {
     loadMessages();
   }, [chatId]);
 
-  // 4️⃣ Start chat when a user is selected
-  const handleStartChat = async (userId) => {
+  // 4️⃣ Start chat with selected user
+  const handleStartChat = async (userId, userName) => {
     try {
       const { data } = await API.post("/chats", { userId });
       setChatId(data._id);
+      setChatWith(userName); // 👈 store username
       const msgs = await API.get(`/messages/${data._id}`);
       setMessages(msgs.data);
       socket.emit("join chat", data._id);
-      console.log("🆕 New chat started with:", userId);
+      console.log("🆕 Chat started with:", userName);
     } catch (err) {
       console.error("❌ Error creating chat:", err);
     }
   };
+
+  // 📨 Load messages for a selected chat
+  const loadMessages = async (chat) => {
+    try {
+      const { data } = await API.get(`/messages/${chat._id}`);
+      setMessages(data);
+      setChatId(chat._id);
+
+      // Determine who the chat is with
+      if (!chat.isGroupChat) {
+        const otherUser = chat.users.find((u) => u._id !== user?._id);
+        setChatWith(otherUser?.name || "Unknown");
+      } else {
+        setChatWith(chat.chatName);
+      }
+
+      socket.emit("join chat", chat._id);
+      console.log("📩 Loaded messages for:", chat._id);
+    } catch (err) {
+      console.error("❌ Error loading messages:", err);
+    }
+  };
+
 
   // 5️⃣ Send message
   const sendMessage = async (e) => {
@@ -116,7 +166,13 @@ function ChatPage() {
       });
 
       socket.emit("new message", data);
-      setMessages([...messages, data]);
+
+      // Prevent duplicates when the same message is echoed back
+      setMessages((prev) => {
+        if (prev.find((m) => m._id === data._id)) return prev;
+        return [...prev, data];
+      });
+
       setMessage("");
     } catch (err) {
       console.error("❌ Error sending message:", err);
@@ -124,7 +180,7 @@ function ChatPage() {
     }
   };
 
-  // 6️⃣ Handle typing events
+  // 6️⃣ Typing indicator logic
   const handleTyping = (e) => {
     setMessage(e.target.value);
     if (!socketConnected) return;
@@ -166,7 +222,8 @@ function ChatPage() {
         <ChatUserList onStartChat={handleStartChat} />
 
         {/* 💬 Chat Sidebar (existing chats) */}
-        <Sidebar currentChatId={chatId} onSelectChat={setChatId} />
+        <Sidebar currentChatId={chatId} onSelectChat={loadMessages} />
+
 
         {/* 💌 Chat Area */}
         <Box
@@ -177,6 +234,22 @@ function ChatPage() {
             p: 2,
           }}
         >
+          {/* 💬 Show who you're chatting with */}
+          {chatWith && (
+            <Typography
+              variant="h6"
+              align="center"
+              sx={{
+                mb: 1,
+                fontWeight: "600",
+                color: "#1976d2",
+                letterSpacing: "0.5px",
+              }}
+            >
+              💬 Chatting with {chatWith}
+            </Typography>
+          )}
+
           <Box
             sx={{
               flex: 1,
